@@ -1,0 +1,76 @@
+#cloud-config users:
+  - name: pi
+    groups: [sudo]
+    shell: /bin/bash
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    ssh_authorized_keys:
+      # Add as many public keys here as you want
+      - ssh-ed25519 AAAA...first_pubkey_here
+      - ssh-ed25519 AAAA...second_pubkey_here
+      - ssh-rsa AAAA...third_pubkey_here
+
+package_update: true
+package_upgrade: false
+
+packages:
+  - git
+  - avahi-daemon
+
+write_files:
+  - path: /etc/lab-bootstrap.env
+    permissions: '0644'
+    content: |
+      GITHUB_USER=cushychicken
+      BOOTSTRAP_REPO=pi-automation
+      BOOTSTRAP_BRANCH=main
+      BOOTSTRAP_DIR=/opt/bootstrap
+      HOSTNAME_PREFIX=labpi
+
+  - path: /usr/local/bin/bootstrap.sh
+    permissions: '0755'
+    content: |
+      #!/bin/bash
+      set -euo pipefail
+
+      if [ -f /etc/bootstrap.done ]; then
+        exit 0
+      fi
+
+      source /etc/lab-bootstrap.env
+
+      SERIAL="$(awk '/^Serial/ {print $3}' /proc/cpuinfo || true)"
+      if [ -z "${SERIAL:-}" ]; then
+        SERIAL="$(tr -d '\0' < /proc/device-tree/serial-number 2>/dev/null || true)"
+      fi
+      SHORT="${SERIAL: -6}"
+      HOSTNAME="${HOSTNAME_PREFIX}-${SHORT,,}"
+
+      hostnamectl set-hostname "$HOSTNAME"
+      echo "$HOSTNAME" > /etc/hostname
+
+      if grep -q '^127.0.1.1' /etc/hosts; then
+        sed -i "s/^127.0.1.1.*/127.0.1.1\t$HOSTNAME/" /etc/hosts
+      else
+        echo -e "127.0.1.1\t$HOSTNAME" >> /etc/hosts
+      fi
+
+      systemctl enable avahi-daemon
+      systemctl restart avahi-daemon || true
+
+      REPO_URL="https://github.com/${GITHUB_USER}/${BOOTSTRAP_REPO}.git"
+
+      if [ ! -d "${BOOTSTRAP_DIR}/.git" ]; then
+        git clone --branch "$BOOTSTRAP_BRANCH" "$REPO_URL" "$BOOTSTRAP_DIR"
+      else
+        git -C "$BOOTSTRAP_DIR" remote set-url origin "$REPO_URL"
+        git -C "$BOOTSTRAP_DIR" fetch origin
+        git -C "$BOOTSTRAP_DIR" checkout "$BOOTSTRAP_BRANCH"
+        git -C "$BOOTSTRAP_DIR" pull --ff-only origin "$BOOTSTRAP_BRANCH"
+      fi
+
+      bash "${BOOTSTRAP_DIR}/setup.sh"
+
+      touch /etc/bootstrap.done
+
+runcmd:
+  - /usr/local/bin/bootstrap.sh
